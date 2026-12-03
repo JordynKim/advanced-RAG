@@ -53,6 +53,24 @@ that is not in the passages. Reply YES only if the passages, possibly combined, 
 
 Reply with exactly one word: YES or NO."""
 
+LOOSE = """You are checking an answer against the passages it was based on.
+
+Question: {question}
+Proposed answer: {answer}
+
+Passages:
+{passages}
+
+Could a careful reader reach this answer from the passages, by linking facts across them step by step
+(for example, one passage names a person and another gives that person's birthplace)? Ignore small
+wording differences. Reply NO if the question asks about a specific detail (a name, date, place, title
+or role) that the passages do not mention or that they contradict, or if the answer needs knowledge
+that is not in the passages.
+
+Reply with exactly one word: YES or NO."""
+
+PROMPTS = {"strict": GROUND, "loose": LOOSE}
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -60,9 +78,15 @@ def main():
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--rpm", type=int, default=80)
     parser.add_argument("--out", type=Path, default=RUNS / "grounding_check.json")
+    parser.add_argument("--arm", default="dense", choices=["dense", "hipporag2"], help="whose stored rankings supply the passages")
+    parser.add_argument("--shown", type=int, default=5, help="how many passages the model reads")
+    parser.add_argument("--check", default="strict", choices=["strict", "loose"], help="grounding prompt wording")
+    parser.add_argument("--model", default=None, help="model that answers and checks (default: on-prem generation model)")
     args = parser.parse_args()
+    global SHOWN
+    SHOWN = args.shown
 
-    model = answer_model(None, "onprem")
+    model = args.model or answer_model(None, "onprem")
     ledger = CallLedger("team-grounding")
     client = govern(
         OpenAI(base_url=BASE_URL, api_key=api_key(), max_retries=0, timeout=600.0),
@@ -90,10 +114,10 @@ def main():
         return text.splitlines()[0].strip() if text else ""
 
     def ground(question, reply, ids):
-        verdict = complete(GROUND.format(question=question, answer=reply, passages=block(ids))).strip().upper()
+        verdict = complete(PROMPTS[args.check].format(question=question, answer=reply, passages=block(ids))).strip().upper()
         return "yes" if verdict.startswith("YES") else "no" if verdict.startswith("NO") else "unclear"
 
-    stored = {r["question_id"]: r["ranked"] for r in json.loads(RANKINGS.read_text())["rows"]["dense"]}
+    stored = {r["question_id"]: r["ranked"] for r in json.loads(RANKINGS.read_text())["rows"][args.arm]}
     items = []
     for q in questions:
         golds = (q.answer, *q.answer_aliases)
